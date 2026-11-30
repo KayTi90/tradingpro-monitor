@@ -104,8 +104,6 @@ def load_watchlist_config(watchlist_path: str = WATCHLIST_FILE) -> Dict[str, Any
             "sat_max_slots": 15,
             "sat_pos_eur": 2000.0,
             "sat_park_in_core": True,
-            "k4_breadth_min_pct": 50.0,
-            "k4_max_from_52w_hi_pct": -20.0,
         }
     )
     settings.update(data.get("settings") or {})
@@ -131,6 +129,62 @@ def save_monitor_state(state: Dict[str, Any], state_path: str = STATE_FILE) -> N
         json.dump(state, fh, indent=2, ensure_ascii=False)
 
 
+# Secrets never touch the JSON file when the Windows Credential Manager (via `keyring`)
+# is available. The JSON only keeps harmless settings (repo name, branch, auto-sync flag).
+SECRET_KEYS: Tuple[str, ...] = ("bot_token", "chat_id", "github_token")
+KEYRING_SERVICE = "TradingPro-v3"
+
+
+def _get_keyring():
+    """Returns the `keyring` module if a real OS backend is available, else None (e.g. GitHub Actions)."""
+    try:
+        import keyring
+        from keyring.backends import fail
+
+        if isinstance(keyring.get_keyring(), fail.Keyring):
+            return None
+        return keyring
+    except Exception:
+        return None
+
+
+def _read_cfg_file(cfg_path: str) -> Dict[str, Any]:
+    if not os.path.exists(cfg_path):
+        return {}
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_cfg_file(data: Dict[str, Any], cfg_path: str) -> None:
+    with open(cfg_path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, ensure_ascii=False)
+
+
+def migrate_secrets_to_keyring(cfg_path: str = LOCAL_TG_CONFIG) -> int:
+    """Moves plaintext secrets from the JSON file into the Credential Manager. Returns count moved."""
+    kr = _get_keyring()
+    raw = _read_cfg_file(cfg_path)
+    if kr is None or not any(k in raw for k in SECRET_KEYS):
+        return 0
+    moved = 0
+    for key in SECRET_KEYS:
+        if key not in raw:
+            continue
+        val = str(raw.get(key) or "").strip()
+        if val:
+            kr.set_password(KEYRING_SERVICE, key, val)
+            if kr.get_password(KEYRING_SERVICE, key) != val:
+                raise RuntimeError(f"Konnte '{key}' nicht sicher speichern - Datei bleibt unveraendert.")
+            moved += 1
+        raw.pop(key, None)
+    _write_cfg_file(raw, cfg_path)
+    return moved
+
+
 def load_local_cloud_config(cfg_path: str = LOCAL_TG_CONFIG) -> Dict[str, Any]:
     defaults: Dict[str, Any] = {
         "bot_token": "",
@@ -141,22 +195,40 @@ def load_local_cloud_config(cfg_path: str = LOCAL_TG_CONFIG) -> Dict[str, Any]:
         "github_token": "",
         "auto_sync_github": True,
     }
-    if os.path.exists(cfg_path):
-        try:
-            with open(cfg_path, "r", encoding="utf-8") as fh:
-                raw = json.load(fh)
-            if isinstance(raw, dict):
-                defaults.update(raw)
-        except Exception:
-            pass
+    try:
+        migrate_secrets_to_keyring(cfg_path)
+    except Exception:
+        pass
+    defaults.update(_read_cfg_file(cfg_path))
+    kr = _get_keyring()
+    if kr is not None:
+        for key in SECRET_KEYS:
+            try:
+                val = kr.get_password(KEYRING_SERVICE, key)
+            except Exception:
+                val = None
+            if val:
+                defaults[key] = val
     return defaults
 
 
 def save_local_cloud_config(cfg: Dict[str, Any], cfg_path: str = LOCAL_TG_CONFIG) -> None:
-    merged = load_local_cloud_config(cfg_path)
+    merged = _read_cfg_file(cfg_path)
     merged.update(cfg)
-    with open(cfg_path, "w", encoding="utf-8") as fh:
-        json.dump(merged, fh, indent=2, ensure_ascii=False)
+    kr = _get_keyring()
+    if kr is not None:
+        for key in SECRET_KEYS:
+            if key not in merged:
+                continue
+            val = str(merged.pop(key) or "").strip()
+            if val:
+                kr.set_password(KEYRING_SERVICE, key, val)
+            else:
+                try:
+                    kr.delete_password(KEYRING_SERVICE, key)
+                except Exception:
+                    pass
+    _write_cfg_file(merged, cfg_path)
 
 
 def get_telegram_credentials() -> Tuple[str, str, str]:
@@ -446,8 +518,7 @@ def evaluate_all_signals(
     sat_max_slots = int(settings.get("sat_max_slots", 15))
     sat_pos_eur = float(settings.get("sat_pos_eur", 2000.0))
     sat_park_in_core = bool(settings.get("sat_park_in_core", True))
-    k4_breadth_min = float(settings.get("k4_breadth_min_pct", 50.0))
-    k4_max_from_hi = float(settings.get("k4_max_from_52w_hi_pct", -20.0))
+    k4_max_ext50 = float(settings.get("anti_chase_max_ext_pct", 25.0))
 
     rows: List[Dict[str, Any]] = []
     failed = 0
@@ -519,16 +590,16 @@ def evaluate_all_signals(
     n_ext = sum(1 for r in rows if r["signal"] == "EXTENDED")
     breadth_pct = (daily_up / total * 100.0) if total > 0 else 0.0
 
-    # --- K4 AUTOPILOT FILTER (Makro GRÜN + Breite >= 50% + 52W-Hoch >= -20% + RS > NDX + SEC KE-Sauber) ---
+    # --- K4 AUTOPILOT FILTER (Makro GRÜN + Daily UP + Anti-Chase <= +25% SMA50 + SEC sauber) ---
+    # 52W-Hoch-Abstand und RS vs. NDX werden nur noch als Info angezeigt, nicht gefiltert.
+    # Marktbreite ist nur noch Info, kein Kauf-Filter mehr.
     k4_macro_ok = bool(snap.get("fed_qqq50_ok", False))
-    k4_breadth_ok = breadth_pct >= k4_breadth_min
-    k4_env_ok = k4_macro_ok and k4_breadth_ok
+    k4_env_ok = k4_macro_ok
 
     k4_tech_candidates: List[Dict[str, Any]] = []
     for r in rows:
-        near_hi = r["from_52w_hi_pct"] >= k4_max_from_hi
-        rs_ok = r["rs_vs_ndx"] > 0.0
-        r["k4_tech_ok"] = bool((r["daily_regime"] == 1) and k4_env_ok and near_hi and rs_ok)
+        not_extended = (k4_max_ext50 <= 0.0) or (r["ext50_pct"] <= k4_max_ext50)
+        r["k4_tech_ok"] = bool((r["daily_regime"] == 1) and k4_env_ok and not_extended)
         if r["k4_tech_ok"] and not r["in_depot"]:
             k4_tech_candidates.append(r)
 
@@ -577,8 +648,7 @@ def evaluate_all_signals(
         "occupied_slots": occupied_slots,
         "free_slots": free_slots,
         "k4_macro_ok": k4_macro_ok,
-        "k4_breadth_ok": k4_breadth_ok,
-        "k4_breadth_min": k4_breadth_min,
+        "k4_max_ext50": k4_max_ext50,
         "k4_env_ok": k4_env_ok,
         "ndx_ret63_pct": round(ndx_ret63_pct, 1),
         "a_plus_total": len(ranked_a_plus),
@@ -793,13 +863,13 @@ def build_alerts_and_messages(
         msl = int(ap.get("max_slots", 15))
         pos_eur = float(ap.get("pos_eur", 2000.0))
         k4_m = "🟢" if ap.get("k4_macro_ok") else "🔴"
-        k4_b = "🟢" if ap.get("k4_breadth_ok") else "🔴"
         env_txt = "🟢 KÄUFE FREIGESCHALTET" if ap.get("k4_env_ok") else "🔴 PAUSE (freies Budget bleibt im CORE)"
         pos_str = f"{pos_eur:,.0f}".replace(",", ".")
         blocks.append(
             f"🎯 <b>SATELLITEN ({occ}/{msl} Plätze · je {pos_str} €):</b>\n"
             f"→ Status: <b>{env_txt}</b>\n"
-            f"→ Ampeln: {k4_m} Makro (Fed+NDX50) · {k4_b} Breite {breadth['pct']:.1f} % (Ziel ≥50 %)"
+            f"→ Ampel: {k4_m} Makro (Fed+NDX50) · Anti-Chase ≤ +{float(ap.get('k4_max_ext50', 25.0)):.0f} % SMA50\n"
+            f"→ Info: Marktbreite {breadth['pct']:.1f} %"
         )
 
         depot_rows = [r for r in rows if r["in_depot"]]
@@ -1043,7 +1113,7 @@ def generate_mobile_dashboard(report: Dict[str, Any], out_dir: str = DOCS_DIR) -
       </div>
       <div class="lights">
         <div class="light-pill"><span class="dot ${{ap.k4_macro_ok?'dot-green':'dot-red'}}"></span><div><b>Makro K4</b><br>${{ap.k4_macro_ok?'GRÜN':'ROT'}}</div></div>
-        <div class="light-pill"><span class="dot ${{ap.k4_breadth_ok?'dot-green':'dot-red'}}"></span><div><b>Breite (≥50%)</b><br>${{fmt(br.pct,1)}}%</div></div>
+        <div class="light-pill"><span class="dot dot-green"></span><div><b>Anti-Chase</b><br>≤ +${{fmt(ap.k4_max_ext50 ?? 25, 0)}}% SMA50</div></div>
       </div>
       ${{apBody}}
     `;
