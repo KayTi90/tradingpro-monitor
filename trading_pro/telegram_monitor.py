@@ -464,19 +464,19 @@ def _core_funding_hint(stage: int, amount_eur: float, park_in_core: bool = True)
     """Exact broker instruction on where to pull `amount_eur` from when opening Satellite slot(s)."""
     amt = f"{amount_eur:,.0f} €".replace(",", ".")
     if not park_in_core or stage == 0:
-        return f"💸 {amt} aus <b>DBX0AN</b> (Geldmarkt) freimachen"
+        return f"💸 {amt} aus <b>Tagesgeld</b> nehmen"
     if stage == 1:
         half = f"{amount_eur / 2.0:,.0f} €".replace(",", ".")
-        return f"💸 {amt} aus CORE freimachen: <b>{half} A0LC12 (Depot B / LIFO)</b> + <b>{half} DBX0AN</b> verkaufen"
+        return f"💸 {amt} aus CORE freimachen: <b>{half} A0LC12 (Depot B / LIFO)</b> verkaufen + <b>{half} aus Tagesgeld</b> nehmen"
     return f"💸 {amt} aus CORE freimachen: <b>{amt} A0LC12 aus Depot B (LIFO)</b> verkaufen"
 
 
 def _core_return_hint(stage: int, park_in_core: bool = True) -> str:
     """Exact broker instruction on where to park Satellite sale proceeds."""
     if not park_in_core or stage == 0:
-        return "→ Erlös in <b>DBX0AN</b> (Geldmarkt) parken"
+        return "→ Erlös aufs <b>Tagesgeld</b>"
     if stage == 1:
-        return "→ Erlös zurück in CORE (Stufe 1): <b>50 % A0LC12 (Depot B) + 50 % DBX0AN</b>"
+        return "→ Erlös zurück in CORE (Stufe 1): <b>50 % A0LC12 (Depot B) + 50 % Tagesgeld</b>"
     return "→ Erlös zurück in CORE (Stufe 2): <b>100 % A0LC12 (Depot B)</b>"
 
 
@@ -710,14 +710,14 @@ def evaluate_all_signals(
 
 def _stage_action_hint(old_stage: Optional[int], new_stage: int) -> str:
     if new_stage == 0:
-        return "→ Depot A &amp; B verkaufen · 100 % DBX0AN"
+        return "→ Depot A &amp; B verkaufen · 100 % Tagesgeld"
     if new_stage == 1:
         if old_stage == 2:
-            return "→ Nur Depot B (50 % A0LC12) verkaufen → DBX0AN (Depot A bleibt steuerfrei!)"
-        return "→ 50 % A0LC12 in Depot A kaufen · 50 % DBX0AN"
+            return "→ Nur Depot B (50 % A0LC12) verkaufen → Tagesgeld (Depot A bleibt steuerfrei!)"
+        return "→ 50 % A0LC12 in Depot A kaufen · 50 % Tagesgeld"
     if old_stage == 0 or old_stage is None:
         return "→ 100 % A0LC12 (50 % Depot A + 50 % Depot B · voller 2×-Turbo!)"
-    return "→ DBX0AN (Depot B) in A0LC12 umschichten (100 % · 2×, 0 € Steuer auf Depot A!)"
+    return "→ Tagesgeld in A0LC12 (Depot B) umschichten (100 % · 2×, 0 € Steuer auf Depot A!)"
 
 
 def _short_core_next_step(core: Dict[str, Any]) -> str:
@@ -854,7 +854,7 @@ def build_alerts_and_messages(
             st_lbl = short_names.get(int(core["stage"]), str(core["stage_name"]))
             blocks.append(
                 f"🏦 <b>CORE V-TURBO:</b> {c_em} Stufe {core['stage']} · {st_lbl}\n"
-                f"→ <b>{core['a0lc12_pct']} % A0LC12 · {core['dbx0an_pct']} % DBX0AN</b>\n"
+                f"→ <b>{core['a0lc12_pct']} % A0LC12 · {core['dbx0an_pct']} % Tagesgeld</b>\n"
                 f"→ {html.escape(str(core.get('index_name', 'Nasdaq-100')))}: <b>{fmt_pts(core.get('ndx', core['qqq']))} Pkt</b>\n"
                 f"→ {_short_core_next_step(core)}"
             )
@@ -1124,10 +1124,10 @@ def generate_mobile_dashboard(report: Dict[str, Any], out_dir: str = DOCS_DIR) -
     const volDot = (c.vol_ok && c.vol20 < 25) ? "dot-green" : (c.vol_stress ? "dot-red" : (c.vol_ok ? "dot-yellow" : "dot-red"));
     const ohDot = (c.overheat_ok && c.vs_sma200_pct < 22) ? "dot-green" : (!c.overheat_ok ? "dot-red" : "dot-yellow");
     document.getElementById("core-card").innerHTML = c.available ? `
-      <div class="card-title">🏦 70%-Core V-Turbo (A0LC12 / DBX0AN)</div>
+      <div class="card-title">🏦 70%-Core V-Turbo (A0LC12 / Tagesgeld)</div>
       <div class="stage-banner ${{stageClass}}">
         <span>STUFE ${{c.stage}} — ${{c.stage_name}}</span>
-        <span>${{c.a0lc12_pct}}% A0LC12 / ${{c.dbx0an_pct}}% DBX0AN (${{fmt(c.eff_lev,1)}}×)</span>
+        <span>${{c.a0lc12_pct}}% A0LC12 / ${{c.dbx0an_pct}}% Tagesgeld (${{fmt(c.eff_lev,1)}}×)</span>
       </div>
       <div class="alloc-bar"><div class="alloc-a0" style="width:${{c.a0lc12_pct}}%"></div></div>
       <div class="lights">
