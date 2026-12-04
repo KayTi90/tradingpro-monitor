@@ -165,7 +165,7 @@ def _apply_sma200_band(
     dn_buf: float = 0.020,
 ) -> pd.Series:
     """Stateful hysteresis band around SMA200 (+1.5% re-entry / -2.0% exit)
-    for the 4-stage Core-Allocation (A0LC12 / DBX0AN).
+    for the 4-stage Core-Allocation (A0LC12 / Tagesgeld).
     """
     p_vals = price.values
     m_vals = sma200.values
@@ -310,7 +310,7 @@ def compute_macro_signals(mdf: pd.DataFrame) -> pd.DataFrame:
     df["macro_fed_plus_qqq50"] = _apply_confirmation(raw_fed_qqq50, days=3)
     df["macro_strict_liq"] = _apply_confirmation(raw_strict, days=3)
 
-    # 3-Stage V-Turbo Core Allocation (A0LC12 2x Nasdaq UCITS / DBX0AN Money Market)
+    # 3-Stage V-Turbo Core Allocation (A0LC12 2x Nasdaq UCITS / Tagesgeld)
     # Daily execution (next morning 09:00 Xetra, zero Friday-delay!) + Vola-gated SMA20(3T) early 50% start:
     # - Stage 2 (100%): (SMA200-Band | SMA50-3T) AND Vola(25/35) OK AND Overheating(22/30) OK
     # - Stage 1 ( 50%): ((SMA200-Band | SMA50-3T) & ~turbo_ok) OR (SMA20-3T & Vola OK)
@@ -338,7 +338,7 @@ def compute_macro_signals(mdf: pd.DataFrame) -> pd.DataFrame:
 
 
 def get_core_allocation_status(mdf: Optional[pd.DataFrame]) -> Dict[str, object]:
-    """Computes live 3-Stage V-Turbo Core-Allocation status (A0LC12 2x Nasdaq / DBX0AN Money Market)
+    """Computes live 3-Stage V-Turbo Core-Allocation status (A0LC12 2x Nasdaq / Tagesgeld)
     referenced to Nasdaq-100 points (^NDX), Vola-Band 25/35, Smart-Rate >4%, and Overheating <30%.
     """
     if mdf is None or mdf.empty or "QQQ_sma200" not in mdf.columns:
