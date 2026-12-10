@@ -561,6 +561,21 @@ def get_macro_flip_diagnostics(mdf: Optional[pd.DataFrame]) -> Dict[str, object]
     }
 
 
+def _keep_index_trading_days(series_map: Dict[str, pd.Series]) -> pd.DataFrame:
+    """Aligns all macro series, keeping only days on which the Nasdaq-100 really traded.
+
+    Bitcoin (24/7) and DXY already have a row for days without a US session (early morning,
+    US holidays). Forward-filling the index there would add a fake 0 % day, which shortens the
+    3-day confirmation and distorts SMA and volatility.
+    """
+    mdf = pd.DataFrame(series_map).sort_index().ffill()
+    ndx, qqq = series_map.get("NDX"), series_map.get("QQQ")
+    ref = ndx if ndx is not None and len(ndx) >= 200 else qqq  # same choice as compute_macro_signals
+    if ref is None or ref.empty:
+        return mdf
+    return mdf.loc[mdf.index.isin(ref.index)]
+
+
 def load_macro_data(force_download: bool = False) -> pd.DataFrame:
     """Loads macro data from local cache or downloads fresh series via single batch call."""
     if not force_download and os.path.exists(MACRO_CACHE_FILE):
@@ -590,7 +605,7 @@ def load_macro_data(force_download: bool = False) -> pd.DataFrame:
                 pass
         return pd.DataFrame()
 
-    mdf = pd.DataFrame(series_map).sort_index().ffill()
+    mdf = _keep_index_trading_days(series_map)
     mdf.to_csv(MACRO_CACHE_FILE)
     return compute_macro_signals(mdf)
 
