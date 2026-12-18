@@ -355,8 +355,8 @@ CLOUD_UPLOAD_FILES: List[str] = [
     "trading_pro/macro.py",
     "trading_pro/strategy.py",
     "trading_pro/telegram_monitor.py",
-    "docs/index.html",
-    "docs/manifest.json",
+    # docs/index.html + manifest.json NICHT hochladen: die erzeugt der Cloud-Bot taeglich selbst.
+    # Ein Upload vom PC wuerde das aktuelle Handy-Dashboard mit einem alten Stand ueberschreiben.
     "docs/sw.js",
     "docs/icon-192.png",
     "docs/icon-512.png",
@@ -415,11 +415,22 @@ def upload_project_to_github(
     return True, f"Alle {uploaded} Dateien erfolgreich ins GitHub-Repo '{repo}' hochgeladen!"
 
 
+def is_quiet_hours(start_hour: int = 21, end_hour: int = 7) -> bool:
+    """True zwischen 21:00 und 07:00 Uhr deutscher Zeit -> Telegram ohne Ton senden."""
+    try:
+        from zoneinfo import ZoneInfo
+        h = datetime.now(ZoneInfo("Europe/Berlin")).hour
+    except Exception:
+        return False
+    return h >= start_hour or h < end_hour
+
+
 def send_telegram_message(
     token: str,
     chat_id: str,
     text_html: str,
     disable_preview: bool = True,
+    silent: bool = False,
 ) -> Tuple[bool, str]:
     """Sends HTML-formatted message(s) via Telegram Bot API using Python stdlib only."""
     if not token or not chat_id:
@@ -445,6 +456,7 @@ def send_telegram_message(
                 "text": chunk,
                 "parse_mode": "HTML",
                 "disable_web_page_preview": "true" if disable_preview else "false",
+                "disable_notification": "true" if silent else "false",
             }
         ).encode("utf-8")
         req = urllib.request.Request(url, data=body, method="POST")
@@ -786,7 +798,7 @@ def build_alerts_and_messages(
         if prev_core_stage is not None and curr_stage != int(prev_core_stage):
             c_em = {0: "🔴", 1: "🟡", 2: "🟢"}.get(curr_stage, "⚪")
             urgent_blocks.append(
-                f"🏦 <b>CORE SOFORT UMSCHICHTEN (09:00 Xetra): {c_em} Stufe {prev_core_stage} → Stufe {curr_stage}</b>\n"
+                f"🏦 <b>CORE UMSCHICHTEN zur Xetra-Eröffnung 09:00: {c_em} Stufe {prev_core_stage} → Stufe {curr_stage}</b>\n"
                 f"{_stage_action_hint(int(prev_core_stage), curr_stage)}"
             )
 
@@ -840,7 +852,7 @@ def build_alerts_and_messages(
             + footer
         )
 
-    # --- 2. ULTRA-CLEAN WEEKLY CHECKLIST (Friday close / Monday 07:00 or --force-summary) ---
+    # --- 2. ULTRA-CLEAN WEEKLY CHECKLIST (nach Freitags-Schluss oder --force-summary) ---
     is_friday = bool(core.get("is_friday", False))
     last_summary_date = str(prev_state.get("last_summary_date", ""))
     need_summary = force_summary or is_first_run or (is_friday and last_summary_date != as_of)
