@@ -2,15 +2,21 @@ name: TradingPro Daily Signal & Telegram Monitor
 
 on:
   schedule:
-    # Mo-Fr exakt 07:00 Uhr deutscher Zeit (Sommerzeit MESZ = 05:00 UTC, Winterzeit MEZ = 06:00 UTC)
-    - cron: "0 5 * * 1-5"
-    - cron: "0 6 * * 1-5"
+    # Hauptausloeser ist Home Assistant (werktags 23:00 Uhr per API, startet sofort).
+    # Reserve: GitHub-Zeitplan (startet oft stundenlang verspaetet). Abends Mo-Fr, nachts/vormittags Di-Sa.
+    # Gerechnet wird hoechstens 1x pro US-Handelstag, nie waehrend die US-Boerse offen ist.
+    - cron: "47 21-23 * * 1-5"
+    - cron: "47 0-13 * * 2-6"
   workflow_dispatch:
     inputs:
       force_summary:
         description: "Kompletten Status-Bericht per Telegram schicken?"
         type: boolean
         default: true
+      auto:
+        description: "Automatischer Lauf (Home Assistant): Zeitfenster + 1x pro Handelstag pruefen"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -19,21 +25,33 @@ jobs:
   monitor:
     runs-on: ubuntu-latest
     steps:
-      - name: Prüfe 07:00 Uhr deutscher Zeit (Sommer-/Winterzeit-Weiche)
+      - name: Repository auschecken
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+
+      - name: Pruefe Zeitfenster (nach US-Boersenschluss) + 1x pro Handelstag
         id: tz_check
         run: |
-          HOUR_DE=$(TZ="Europe/Berlin" date +%H)
-          echo "Aktuelle Uhrzeit (Europe/Berlin): ${HOUR_DE} Uhr | Event: ${{ github.event_name }}"
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "$HOUR_DE" != "07" ]; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "Überspringe diesen UTC-Slot (nicht 07:00 Uhr deutscher Zeit)."
+          NOW_HM=$(TZ="Europe/Berlin" date +%H%M)
+          if [ "$((10#$NOW_HM))" -ge 2230 ]; then
+            SESSION=$(TZ="Europe/Berlin" date +%Y-%m-%d)
+          else
+            SESSION=$(TZ="Europe/Berlin" date -d "yesterday" +%Y-%m-%d)
+          fi
+          echo "session=${SESSION}" >> "$GITHUB_OUTPUT"
+          AUTO=false
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event.inputs.auto }}" = "true" ]; then AUTO=true; fi
+          echo "Berlin ${NOW_HM} Uhr | Handelstag ${SESSION} | automatisch: ${AUTO}"
+          if [ "$AUTO" != "true" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [ "$((10#$NOW_HM))" -ge 1530 ] && [ "$((10#$NOW_HM))" -lt 2230 ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"; echo "US-Boerse offen / Schlusskurse noch nicht final - uebersprungen."
+          elif git log --format=%s -n 50 | grep -qF "[session ${SESSION}]"; then
+            echo "run=false" >> "$GITHUB_OUTPUT"; echo "Handelstag ${SESSION} schon berechnet - uebersprungen."
           else
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Repository auschecken
-        if: steps.tz_check.outputs.run == 'true'
-        uses: actions/checkout@v4
 
       - name: Python 3.12 einrichten
         if: steps.tz_check.outputs.run == 'true'
@@ -66,7 +84,7 @@ jobs:
           git config user.name "TradingPro Bot"
           git config user.email "bot@users.noreply.github.com"
           git add monitor_state.json docs/index.html docs/manifest.json
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: update signals & mobile dashboard"
-            git push
-          fi
+          # Immer committen (auch ohne Aenderung), damit "Handelstag schon berechnet" erkannt wird
+          git commit --allow-empty -m "chore: update signals & mobile dashboard [session ${{ steps.tz_check.outputs.session }}]"
+          git pull --rebase --autostash || true
+          git push
