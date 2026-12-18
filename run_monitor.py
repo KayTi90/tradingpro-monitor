@@ -17,6 +17,7 @@ from trading_pro.telegram_monitor import (
     evaluate_all_signals,
     generate_mobile_dashboard,
     get_telegram_credentials,
+    is_quiet_hours,
     load_monitor_state,
     load_watchlist_config,
     save_monitor_state,
@@ -78,10 +79,13 @@ def main() -> int:
     if not messages:
         print("[Monitor] Keine neuen Alarme / kein Handlungsbedarf heute.")
     else:
+        silent = is_quiet_hours()
+        if silent:
+            print("[Telegram] Ruhezeit (21-07 Uhr): Nachrichten werden ohne Ton zugestellt.")
         for i, msg in enumerate(messages, 1):
             print(f"\n--- TELEGRAM NACHRICHT {i}/{len(messages)} ---\n{msg}\n")
             if not args.dry_run:
-                ok, info = send_telegram_message(token, chat_id, msg)
+                ok, info = send_telegram_message(token, chat_id, msg, silent=silent)
                 print(f"[Telegram] Versand {i}: ok={ok} ({info})")
                 if not ok:
                     return 1
