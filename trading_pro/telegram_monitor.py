@@ -762,6 +762,51 @@ def _short_core_next_step(core: Dict[str, Any]) -> str:
     return f"Bremse auf 50 % bei Vola &gt;35 % ({core['vol20']:.0f} %) oder Ext &gt;+30 % · Exit &lt; {exit_pt}"
 
 
+def _build_daily_short_message(
+    report: Dict[str, Any], prev_state: Dict[str, Any], buy_orders: List[Dict[str, Any]], dash_url: str = ""
+) -> str:
+    """Kurze Tagesmeldung für Tage ohne neue Order und ohne Wochenbericht (zugleich Lebenszeichen des Monitors)."""
+    core = report["core"]
+    as_of = str(report["as_of"])
+    open_sells = [r["ticker"] for r in report["rows"] if r["in_depot"] and r["daily_regime"] == -1]
+
+    todo: List[str] = []
+    if open_sells:
+        todo.append("🔴 Noch offen – verkaufen: <b>" + html.escape(", ".join(open_sells)) + "</b>")
+    if buy_orders:
+        names = ", ".join(b["ticker"] for b in buy_orders[:8]) + (" …" if len(buy_orders) > 8 else "")
+        todo.append(f"🟢 Weiterhin auf der Kaufliste ({len(buy_orders)}): <b>{html.escape(names)}</b>")
+
+    if not core.get("available"):
+        head = f"⚠️ <b>TradingPro · {html.escape(as_of)}</b>: Core-Daten fehlen, bitte prüfen"
+    elif todo:
+        head = f"📌 <b>TradingPro · {html.escape(as_of)}</b>: Keine neuen Signale"
+    else:
+        head = f"✅ <b>TradingPro · {html.escape(as_of)}</b>: Heute nichts zu tun"
+    lines = [head]
+
+    if core.get("available"):
+        a_pct, t_pct = int(core["a0lc12_pct"]), int(core["dbx0an_pct"])
+        alloc = " · ".join(
+            x for x in (f"{a_pct} % A0LC12" if a_pct else "", f"{t_pct} % Tagesgeld" if t_pct else "") if x
+        )
+        lines.append(f"Core: Stufe {core['stage']} · {alloc}")
+        ndx, sma50 = float(core["ndx"]), float(core["sma50"])
+        if ndx > sma50:
+            s50 = f"{(ndx / sma50 - 1.0) * 100.0:.1f} % darüber"
+            if int(core["stage"]) == 0:
+                s50 += " (wartet auf 3-Tage-Bestätigung)"
+        else:
+            s50 = f"noch +{(sma50 / ndx - 1.0) * 100.0:.1f} %"
+        lines.append(f"SMA50: {s50} · Vola: {float(core['vol20']):.1f} %".replace(".", ","))
+    lines.extend(todo)
+    if as_of == str(prev_state.get("as_of", "")):
+        lines.append("<i>Keine neuen Schlusskurse seit dem letzten Lauf (z. B. US-Feiertag).</i>")
+    if dash_url:
+        lines.append(f'📱 <a href="{html.escape(dash_url)}">App öffnen</a>')
+    return "\n".join(lines)
+
+
 def build_alerts_and_messages(
     report: Dict[str, Any],
     prev_state: Dict[str, Any],
@@ -914,6 +959,10 @@ def build_alerts_and_messages(
             blocks.append(f'📱 <a href="{html.escape(dash_url)}">Handy-Dashboard öffnen</a>')
 
         messages.append("\n\n".join(blocks))
+
+    # --- 3. TÄGLICHE KURZMELDUNG (wenn weder Order-Anweisung noch Bericht rausgeht) ---
+    if not messages:
+        messages.append(_build_daily_short_message(report, prev_state, buy_orders, dash_url))
 
     new_state = {
         "updated_at": report["generated_at"],
